@@ -1,0 +1,550 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Category {
+  CPU
+  GPU
+  MOTHERBOARD
+  RAM
+  STORAGE
+  PSU
+  CABINET
+  COOLING
+  MONITOR
+  PERIPHERAL
+  ACCESSORY
+}
+
+enum OrderStatus {
+  PENDING
+  PLACED
+  ORDER_PLACED
+  ORDER_CONFIRMED
+  PROCESSING
+  PACKED
+  SHIPPED
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+  RETURN_REQUESTED
+  RETURNED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CREDIT_CARD
+  DEBIT_CARD
+  UPI
+  NET_BANKING
+  COD
+  STRIPE
+  RAZORPAY
+}
+
+enum ChatRole {
+  USER
+  ASSISTANT
+  SYSTEM
+}
+
+enum ActivityType {
+  LOGIN
+  LOGOUT
+  PASSWORD_RESET
+  CREATE_BUILD
+  ORDER_PLACED
+  UPDATE_PROFILE
+  CART_UPDATE
+  SEARCH
+}
+
+// ==========================================
+// USER & AUTHENTICATION MODELS
+// ==========================================
+
+model User {
+  id                  String               @id @default(uuid())
+  name                String
+  email               String               @unique
+  password            String
+  role                Role                 @default(USER)
+  phone               String?
+  profileImage        String?
+  emailVerified       Boolean              @default(false)
+  verificationToken   String?
+  verificationTokenExpiry DateTime?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  // Relationships
+  profile             UserProfile?
+  sessions            UserSession[]
+  activityLogs        ActivityLog[]
+  passwordResetTokens PasswordResetToken[]
+  cart                Cart?
+  orders              Order[]
+  savedBuilds         SavedBuild[]
+  chatHistories       AIChatHistory[]
+  wishlist            WishlistItem[]
+  reviews             ProductReview[]
+  pcRequirements      PCRequirement[]
+  consultationRequests ConsultationRequest[]
+  preOrders           PreOrder[]
+
+  @@index([email])
+  @@index([verificationToken])
+}
+
+model UserProfile {
+  id                String   @id @default(uuid())
+  userId            String   @unique
+  address           String?
+  city              String?
+  state             String?
+  country           String?
+  pincode           String?
+  preferredLanguage String?  @default("en")
+  budgetPreference  String?  @default("MID_RANGE")
+  favoriteBrand     String?  @default("ANY")
+  bio               String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserSession {
+  id               String   @id @default(uuid())
+  userId           String
+  refreshTokenHash String
+  ipAddress        String?
+  deviceName       String?
+  browser          String?
+  operatingSystem  String?
+  loginTime        DateTime @default(now())
+  expiresAt        DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ==========================================
+// PRODUCT & CATALOG MODELS
+// ==========================================
+
+model Product {
+  id          String   @id @default(uuid())
+  name        String
+  brand       String
+  category    Category
+  price       Decimal  @db.Decimal(10, 2)
+  image       String
+  rating      Float    @default(4.8)
+  stock       Int      @default(50)
+  isFeatured  Boolean  @default(false)
+  isTrending  Boolean  @default(false)
+  specs       Json     // Specs stored as structured JSON object
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relationships
+  wishlistItems WishlistItem[]
+  cartItems     CartItem[]
+  orderItems    OrderItem[]
+  reviews       ProductReview[]
+  buildItems    SavedBuildItem[]
+
+  @@index([category])
+  @@index([brand])
+  @@index([price])
+}
+
+model WishlistItem {
+  id        String   @id @default(uuid())
+  userId    String
+  productId String
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId])
+  @@index([userId])
+}
+
+model ProductReview {
+  id        String   @id @default(uuid())
+  userId    String
+  productId String
+  rating    Int      @default(5)
+  comment   String?
+  createdAt DateTime @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId])
+}
+
+// ==========================================
+// CART MODELS
+// ==========================================
+
+model Cart {
+  id        String     @id @default(uuid())
+  userId    String?    @unique
+  sessionId String?    @unique // Guest checkout session identifier
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  user  User?      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items CartItem[]
+}
+
+model CartItem {
+  id        String   @id @default(uuid())
+  cartId    String
+  productId String
+  quantity  Int      @default(1)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, productId])
+  @@index([cartId])
+}
+
+// ==========================================
+// ORDER MODELS & FULFILLMENT TRACKING
+// ==========================================
+
+model Order {
+  id                   String               @id @default(uuid())
+  userId               String
+  totalAmount          Decimal              @db.Decimal(10, 2)
+  status               OrderStatus          @default(ORDER_PLACED)
+  paymentStatus        PaymentStatus        @default(PAID)
+  paymentMethod        PaymentMethod        @default(UPI)
+  
+  // Shipping Address Snapshot Details
+  shippingAddress      Json                 // Full snapshot JSON object
+  shippingFullName     String?
+  shippingPhone        String?
+  shippingAddressLine1 String?
+  shippingAddressLine2 String?
+  shippingCity         String?
+  shippingDistrict     String?
+  shippingState        String?
+  shippingCountry      String?              @default("India")
+  shippingPinCode      String?
+  shippingLatitude     Float?
+  shippingLongitude    Float?
+
+  // Delivery Lifecycle & Timestamps
+  estimatedDeliveryDate DateTime?
+  shippedAt            DateTime?
+  deliveredAt          DateTime?
+  deliveryOtp          String?              @default("123456")
+  deliveryOtpExpiresAt DateTime?
+  deliveryNotes        String?
+
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  user                 User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items                OrderItem[]
+  statusHistory        OrderStatusHistory[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([shippingPinCode])
+}
+
+model OrderItem {
+  id        String   @id @default(uuid())
+  orderId   String
+  productId String
+  quantity  Int      @default(1)
+  price     Decimal  @db.Decimal(10, 2) // Price snapshot at time of order
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model OrderStatusHistory {
+  id          String      @id @default(uuid())
+  orderId     String
+  status      OrderStatus
+  location    String?     // e.g. "Chennai Distribution Center", "Bengaluru Hub"
+  message     String?     // e.g. "Package handed over to delivery partner"
+  createdAt   DateTime    @default(now())
+  createdBy   String?     @default("SYSTEM") // e.g. "SYSTEM", Admin ID/Email
+
+  order       Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([createdAt])
+}
+
+// ==========================================
+// AI CHAT HISTORY MODELS
+// ==========================================
+
+model AIChatHistory {
+  id           String          @id @default(uuid())
+  userId       String
+  title        String          @default("AI PC Consultation")
+  systemPrompt String?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  user     User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages AIChatMessage[]
+
+  @@index([userId])
+}
+
+model AIChatMessage {
+  id        String   @id @default(uuid())
+  chatId    String
+  role      ChatRole
+  content   String   @db.Text
+  metadata  Json?    // Stores component recommendations, build snapshots, token metrics
+  createdAt DateTime @default(now())
+
+  chat AIChatHistory @relation(fields: [chatId], references: [id], onDelete: Cascade)
+
+  @@index([chatId])
+}
+
+// ==========================================
+// SAVED PC BUILDS MODELS
+// ==========================================
+
+model SavedBuild {
+  id                 String           @id @default(uuid())
+  userId             String?
+  name               String
+  purpose            String           // e.g. "AI ML Training", "4K Gaming", "Video Editing"
+  totalPrice         Decimal          @db.Decimal(10, 2)
+  totalWattage       Int              @default(0)
+  compatibilityScore Int              @default(100)
+  isPublic           Boolean          @default(false)
+  components         Json             // Map of category -> component detail object
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+
+  user       User?            @relation(fields: [userId], references: [id], onDelete: SetNull)
+  buildItems SavedBuildItem[]
+
+  @@index([userId])
+}
+
+model SavedBuildItem {
+  id        String   @id @default(uuid())
+  buildId   String
+  productId String
+  category  Category
+
+  build   SavedBuild @relation(fields: [buildId], references: [id], onDelete: Cascade)
+  product Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([buildId, category])
+  @@index([buildId])
+}
+
+// ==========================================
+// SYSTEM & ACTIVITY LOGS
+// ==========================================
+
+model ActivityLog {
+  id        String       @id @default(uuid())
+  userId    String?
+  activity  String
+  type      ActivityType @default(SEARCH)
+  ipAddress String?
+  userAgent String?
+  details   Json?        // Audit log contextual payload
+  timestamp DateTime     @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([timestamp])
+}
+
+// ==========================================
+// PC CONSULTATION & REQUIREMENTS MODELS
+// ==========================================
+
+model PCRequirement {
+  id                    String                @id @default(uuid())
+  userId                String?
+  sessionId             String?
+  purpose               String                // "GAMING", "ENGINEERING", "OFFICE", "CREATOR", "DATA_SCIENCE"
+  workload              String?
+  targetGames           Json?                 // Array of game names
+  targetSoftware        Json?                 // Array of software names
+  resolution            String?               // "1080p", "1440p", "4K", "Not Sure"
+  performanceLevel      String?               // "60 FPS / Standard", "High FPS", "144 FPS+", "240 FPS+", "Maximum Quality", "Balanced"
+  streamingRequirement String?               // "No", "Casual", "Professional", "Gaming + Recording"
+  studyField            String?               // Field of study for engineering/student
+  monitorCount          Int?                  // Number of monitors
+  creationType          Json?                 // Array of creation types (e.g. 4K Video, Blender)
+  dataScienceWorkload   Json?                 // Array of data science tasks (ML, AI, Docker, Python)
+  ramRequirement        String?               // "8GB", "16GB", "32GB", "64GB+", "Not Sure"
+  storageRequirement    String?               // "500GB SSD", "1TB SSD", "2TB SSD", "2TB+", "SSD + HDD"
+  cpuPreference         String?               // "Intel", "AMD", "No preference"
+  gpuPreference         String?               // "NVIDIA", "AMD", "CUDA / NVIDIA preferred", "No preference"
+  budget                Decimal               @db.Decimal(10, 2)
+  upgradePlans          Json?                 // Upgrade path details
+  purchaseTimeframe     String?               // "RIGHT_NOW", "THIS_WEEK", "THIS_MONTH", "RESEARCHING", "NOT_DECIDED"
+  selectedBuildId       String?
+  rawAnswers            Json?                 // Full raw snapshot of questionnaire answers
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  user                 User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
+  consultationRequests ConsultationRequest[]
+  preOrders            PreOrder[]
+
+  @@index([userId])
+  @@index([purpose])
+  @@index([createdAt])
+}
+
+// ==========================================
+// OFFICIAL PRE-BUILT PC MODELS
+// ==========================================
+
+model PreBuiltPC {
+  id                   String     @id @default(uuid())
+  name                 String
+  category             String     // "GAMING", "ENGINEERING", "OFFICE", "CREATOR", "DATA_SCIENCE", "BUDGET", "PERFORMANCE", "PROFESSIONAL"
+  description          String     @db.Text
+  purpose              String     // Main target workload
+  components           Json       // Snapshot of all components { CPU, GPU, Motherboard, RAM, Storage, PSU, Cabinet, Cooling }
+  totalPrice           Decimal    @db.Decimal(10, 2)
+  discountPrice        Decimal?   @db.Decimal(10, 2)
+  warranty             String     @default("3 Years Onsite Warranty")
+  stock                Int        @default(10)
+  status               String     @default("ACTIVE") // "ACTIVE", "INACTIVE", "OUT_OF_STOCK"
+  images               Json?      // Array of image URLs
+  performanceTags      Json?      // Array of tag strings (e.g. ["1440p High FPS", "32GB RAM", "1TB SSD"])
+  recommendedWorkloads Json?      // Array of workloads (e.g. ["4K Video Editing", "Blender 3D", "AAA Gaming"])
+  recommendedSoftware  Json?      // Array of supported software/games
+  isFeatured           Boolean    @default(false)
+  rating               Float      @default(4.9)
+  createdAt            DateTime   @default(now())
+  updatedAt            DateTime   @updatedAt
+
+  preOrders            PreOrder[]
+
+  @@index([category])
+  @@index([status])
+  @@index([totalPrice])
+}
+
+// ==========================================
+// CONSULTATION & SALES CALL REQUESTS
+// ==========================================
+
+model ConsultationRequest {
+  id                   String         @id @default(uuid())
+  userId               String?
+  requirementId        String?
+  selectedBuildId      String?
+  name                 String
+  phone                String
+  email                String
+  preferredContactTime String?
+  callPreference       String         @default("CALL") // "CALL", "WHATSAPP", "PHONE_CONSULTATION"
+  status               String         @default("NEW") // "NEW", "CONTACTED", "CALL_SCHEDULED", "CALL_COMPLETED", "FOLLOW_UP_REQUIRED", "CONVERTED", "NOT_INTERESTED", "CANCELLED"
+  internalNotes        String?        @db.Text
+  salesNotes           String?        @db.Text
+  recommendedBuild     String?
+  finalQuote           Decimal?       @db.Decimal(10, 2)
+  followUpDate         DateTime?
+  customerNotes        String?        @db.Text
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  user                 User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  requirement          PCRequirement? @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// ==========================================
+// PRE-ORDER TRACKING & RESERVATION
+// ==========================================
+
+model PreOrder {
+  id             String         @id @default(uuid())
+  userId         String?
+  requirementId  String?
+  preBuiltId     String?
+  customerName   String
+  customerEmail  String
+  customerPhone  String
+  buildSnapshot  Json           // Snapshot of configured build and components
+  totalAmount    Decimal        @db.Decimal(10, 2)
+  paymentStatus  String         @default("PENDING") // "PENDING", "PREORDER_PAID", "PAYMENT_PENDING", "REFUNDED"
+  orderStatus    String         @default("PREORDER_REQUESTED") // "PREORDER_REQUESTED", "CONFIRMED", "CANCELLED", "CONVERTED_TO_ORDER"
+  notes          String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user           User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  requirement    PCRequirement? @relation(fields: [requirementId], references: [id], onDelete: SetNull)
+  preBuilt       PreBuiltPC?    @relation(fields: [preBuiltId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([orderStatus])
+  @@index([paymentStatus])
+  @@index([createdAt])
+}
+
+
